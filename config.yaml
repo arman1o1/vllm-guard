@@ -1,18 +1,22 @@
 # vLLM-Guard Configuration
 
-# vLLM Instance URL
+# Target vLLM serving instance URL
 vllm_backend_url: "http://localhost:8000"
 
-# Telemetry Polling Rate
+# Telemetry polling interval (milliseconds)
 metrics_polling_interval_ms: 100
 
-# SLO & Load Thresholds
-max_gpu_cache_usage: 0.80      # Shed standard tier if GPU KV cache factor exceeds this
-max_waiting_requests: 5        # Shed standard tier if vLLM scheduler has this many waiting requests
+# SLO & load-shedding thresholds for standard-tier traffic
+max_gpu_cache_usage: 0.80      # Shed standard tier when KV cache utilization >= 80%
+max_waiting_requests: 5        # Shed standard tier when vLLM waiting queue >= 5
 
-# Client Rate Limiting (Token Bucket)
-# premium: 300 requests/minute, burst capacity 20
-# standard: 30 requests/minute, burst capacity 5
+# Standard-tier gateway queue & concurrency controls
+max_standard_queue_size: 20    # Max queued standard requests before shedding (503)
+max_standard_concurrency: 2    # Max in-flight standard requests before queueing
+queue_timeout_seconds: 5.0     # Max seconds a standard request may wait in queue
+request_timeout_seconds: 60.0  # Upstream vLLM request timeout (seconds)
+
+# Client rate limiting (token bucket: requests/minute and burst capacity)
 rate_limits:
   premium:
     rate: 300
@@ -21,7 +25,7 @@ rate_limits:
     rate: 600
     burst: 50
 
-# API Keys Mapping
+# API keys to tier mapping (replace with real secrets in production)
 api_keys:
   "sk-premium-token-999": "premium"
   "sk-standard-token-111": "standard"
