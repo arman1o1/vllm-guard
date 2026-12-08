@@ -1,47 +1,75 @@
-import time
+from __future__ import annotations
+
 import asyncio
-from typing import Dict, Tuple
-from gateway.config import config
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from gateway.config import RateLimitConfig, config
+
+
+@dataclass(frozen=True, slots=True)
+class RateLimitDecision:
+    """Outcome of a token-bucket acquisition attempt."""
+
+    allowed: bool
+    retry_after: float = 0.0
+
 
 class TokenBucketLimiter:
-    def __init__(self):
-        # Maps api_key -> (current_tokens, last_update_time)
-        self.buckets: Dict[str, Tuple[float, float]] = {}
+    """Per-API-key async token-bucket rate limiter using a monotonic clock."""
+
+    def __init__(
+        self,
+        rate_limits: dict[str, RateLimitConfig] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._rate_limits = rate_limits
+        self._clock = clock
+        # Maps api_key -> (remaining_tokens, last_update_monotonic)
+        self.buckets: dict[str, tuple[float, float]] = {}
         self.lock = asyncio.Lock()
 
-    async def acquire(self, api_key: str, tier: str) -> bool:
-        # Get rate limits for this tier. Fallback to standard if unknown.
-        limit = config.rate_limits.get(tier) or config.rate_limits.get("standard")
-        if not limit:
-            # If no limits are configured, allow by default
-            return True
+    def _resolve_limit(self, tier: str) -> RateLimitConfig | None:
+        limits = self._rate_limits if self._rate_limits is not None else config.rate_limits
+        return limits.get(tier) or limits.get("standard")
+
+    async def acquire_with_info(self, api_key: str, tier: str) -> RateLimitDecision:
+        """Attempt to consume 1 token and return both admission and retry-after delay."""
+        limit = self._resolve_limit(tier)
+        if limit is None:
+            return RateLimitDecision(allowed=True, retry_after=0.0)
 
         rate_per_sec = limit.rate / 60.0
-        burst = limit.burst
+        burst = float(limit.burst)
 
         async with self.lock:
-            now = time.time()
+            now = self._clock()
             if api_key not in self.buckets:
-                self.buckets[api_key] = (float(burst), now)
-                return True
+                # Consume 1 token immediately on first request
+                self.buckets[api_key] = (max(0.0, burst - 1.0), now)
+                return RateLimitDecision(allowed=True, retry_after=0.0)
 
             tokens, last_update = self.buckets[api_key]
-            
-            # Replenish tokens based on time elapsed
-            elapsed = now - last_update
+            elapsed = max(0.0, now - last_update)
             replenished = elapsed * rate_per_sec
-            new_tokens = min(float(burst), tokens + replenished)
-            
+            new_tokens = min(burst, tokens + replenished)
+
             if new_tokens >= 1.0:
                 self.buckets[api_key] = (new_tokens - 1.0, now)
-                return True
-            else:
-                # Still record the time to not lose fractional replenishment,
-                # but keep tokens unchanged
-                self.buckets[api_key] = (new_tokens, now)
-                return False
-                
+                return RateLimitDecision(allowed=True, retry_after=0.0)
+
+            self.buckets[api_key] = (new_tokens, now)
+            deficit = 1.0 - new_tokens
+            retry_after = deficit / rate_per_sec if rate_per_sec > 0 else 1.0
+            return RateLimitDecision(allowed=False, retry_after=retry_after)
+
+    async def acquire(self, api_key: str, tier: str) -> bool:
+        """Attempt to consume 1 token for ``api_key`` under ``tier``."""
+        decision = await self.acquire_with_info(api_key, tier)
+        return decision.allowed
+
     def get_tokens(self, api_key: str) -> float:
-        if api_key in self.buckets:
-            return self.buckets[api_key][0]
-        return 0.0
+        """Return the last recorded token count for ``api_key``."""
+        bucket = self.buckets.get(api_key)
+        return bucket[0] if bucket is not None else 0.0
