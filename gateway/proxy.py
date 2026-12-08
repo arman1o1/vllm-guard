@@ -54,7 +54,6 @@ def _authenticate_request(request: Request, api_keys: dict[str, str]) -> tuple[s
     for configured_key, tier in api_keys.items():
         if hmac.compare_digest(presented_key, configured_key):
             matched_tier = tier
-            break
 
     if matched_tier is None:
         logger.warning("Rejected unauthorized API key")

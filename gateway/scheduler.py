@@ -167,25 +167,23 @@ class GatewayScheduler:
                     await asyncio.sleep(0.05)
                     continue
 
+                dispatched = False
                 async with self._dispatch_lock:
-                    has_capacity = self._active_standard_dispatches < self.max_standard_concurrency
+                    if self._active_standard_dispatches < self.max_standard_concurrency:
+                        try:
+                            future = self.standard_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            continue
+                        if not future.done():
+                            self._active_standard_dispatches += 1
+                            future.set_result(True)
+                        self.standard_queue.task_done()
+                        dispatched = True
 
-                if not has_capacity:
+                if not dispatched:
                     self._wakeup_event.clear()
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(self._wakeup_event.wait(), timeout=0.05)
-                    continue
-
-                try:
-                    future = self.standard_queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    continue
-
-                if not future.done():
-                    async with self._dispatch_lock:
-                        self._active_standard_dispatches += 1
-                    future.set_result(True)
-                self.standard_queue.task_done()
 
             except asyncio.CancelledError:
                 break
